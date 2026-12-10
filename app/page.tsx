@@ -20,6 +20,15 @@ const starterFields = ["Recipient name", "Issue date"];
 const defaultCustomLayout: CustomLayout = { box: { x: 82, y: 70 }, name: { x: 30, y: 45 } };
 const defaultTypography: TemplateTypography = { label: 1.55, name: 5.45, body: 1.8, meta: 1.15 };
 
+function siteUrl() {
+  return (process.env.NEXT_PUBLIC_SITE_URL || window.location.origin).replace(/\/$/, "");
+}
+
+const newCertificateId = async (recipient: string, issued: string, templateName: string) =>
+  (await createHash(`${recipient}|${issued}|${templateName}|${crypto.randomUUID()}`)).slice(0, 20).toUpperCase();
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function createHash(value: string) {
   const bytes = new TextEncoder().encode(value);
   const hash = await crypto.subtle.digest("SHA-256", bytes);
@@ -56,7 +65,7 @@ export default function Home() {
   const [previewQr, setPreviewQr] = useState("");
 
   useEffect(() => {
-    void QRCode.toDataURL(`${window.location.origin}/verify/PREVIEW`, { width: 220, margin: 1 }).then(setPreviewQr);
+    void QRCode.toDataURL(`${siteUrl()}/verify/PREVIEW`, { width: 220, margin: 1 }).then(setPreviewQr);
   }, []);
 
   useEffect(() => {
@@ -71,9 +80,9 @@ export default function Home() {
           const id = sessionData.session?.user.id ?? null;
           setUserId(id);
           if (id) {
-            const { data, error } = await supabase.from("certificates").select("certificate_id, recipient_name, achievement, issue_date, created_at").eq("owner_id", id).order("created_at", { ascending: false });
+            const { data, error } = await supabase.from("certificates").select("certificate_id, recipient_name, issue_date, created_at, template_name").eq("owner_id", id).order("created_at", { ascending: false });
             if (error) throw error;
-            setCertificates((data ?? []).map((item) => ({ id: item.certificate_id, name: item.recipient_name, course: item.achievement, date: item.issue_date, template: currentTemplate.name, createdAt: item.created_at })));
+            setCertificates((data ?? []).map((item) => ({ id: item.certificate_id, name: item.recipient_name, course: "", date: item.issue_date, template: item.template_name ?? "", createdAt: item.created_at })));
           }
         } else {
           const saved = JSON.parse(localStorage.getItem("certify-certificates") ?? "[]");
@@ -138,36 +147,36 @@ export default function Home() {
     localStorage.setItem("certify-certificates", JSON.stringify(next));
   };
 
+  const saveRecord = async (certificate: Certificate): Promise<string | null> => {
+    if (!supabase) return null;
+    if (!userId) return "Sign in as the club lead before generating a certificate.";
+    const { error } = await supabase.from("certificates").insert({
+      owner_id: userId,
+      certificate_id: certificate.id,
+      recipient_name: certificate.name,
+      achievement: "",
+      issue_date: certificate.date,
+      verification_hash: certificate.id,
+      template_name: certificate.template
+    });
+    return error ? error.message : null;
+  };
+
   const issueCertificate = async (recipient: string, issued: string) => {
-    const achievement = "";
     if (!recipient.trim()) {
       setNotice("Add a recipient name before generating.");
       return;
     }
-    const id = (await createHash(`${recipient}|${issued}|${currentTemplate.name}|${crypto.randomUUID()}`)).slice(0, 20).toUpperCase();
-    const certificate: Certificate = { id, name: recipient, course: achievement, date: issued, template: currentTemplate.name, createdAt: new Date().toISOString() };
-    if (supabase) {
-      if (!userId) {
-        setNotice("Sign in as the club lead before generating a certificate.");
-        return;
-      }
-      const { error } = await supabase.from("certificates").insert({
-        owner_id: userId,
-        certificate_id: id,
-        recipient_name: recipient.trim(),
-        achievement: achievement.trim(),
-        issue_date: issued,
-        verification_hash: id
-      });
-      if (error) {
-        setNotice(`Could not save certificate: ${error.message}`);
-        return;
-      }
+    const id = await newCertificateId(recipient, issued, currentTemplate.name);
+    const certificate: Certificate = { id, name: recipient.trim(), course: "", date: issued, template: currentTemplate.name, createdAt: new Date().toISOString() };
+    const error = await saveRecord(certificate);
+    if (error) {
+      setNotice(`Could not save certificate: ${error}`);
+      return;
     }
-    const next = [certificate, ...certificates.filter((item) => item.id !== id)];
-    saveCertificates(next);
-    downloadCertificate(certificate, currentTemplate);
+    saveCertificates([certificate, ...certificates]);
     setNotice(`Certificate created. Verification ID: ${id}`);
+    await downloadCertificate(certificate, currentTemplate);
   };
 
   const downloadCertificate = async (certificate: Certificate, template: Template = currentTemplate) => {
@@ -175,7 +184,7 @@ export default function Home() {
     const typography = template.typography ?? defaultTypography;
     const colors = template.name.includes("Midnight") ? ["#10192f", "#f6c969"] : template.name.includes("Minimal") ? ["#f7f3eb", "#252525"] : ["#e7f5ef", "#145c4a"];
     const textColor = template.name.includes("Midnight") ? "#fff" : "#182a27";
-    const verificationUrl = `${window.location.origin}/verify/${certificate.id}`;
+    const verificationUrl = `${siteUrl()}/verify/${certificate.id}`;
     const qrDataUrl = await QRCode.toDataURL(verificationUrl, { width: 220, margin: 1, errorCorrectionLevel: "H" });
     const background = template.background
       ? `<rect width="1600" height="1100" fill="#ffffff"/><image href="${escapeXml(template.background)}" x="0" y="0" width="1600" height="1100" preserveAspectRatio="xMidYMid meet"/>`
@@ -187,13 +196,29 @@ export default function Home() {
       ? `<text x="${templateLayout.name.x * 16}" y="${templateLayout.name.y * 11}" dominant-baseline="hanging" font-size="${typography.name * 11}" font-family="Georgia, serif" fill="#172521">${escapeXml(certificate.name)}</text><image href="${qrDataUrl}" x="${boxX}" y="${boxY}" width="${qrSize}" height="${qrSize}"/><text x="${boxX}" y="${boxY + qrSize + 7}" dominant-baseline="hanging" font-size="${typography.meta * 11}" font-family="monospace" fill="#172521">ID: ${certificate.id}</text>`
       : `<rect x="45" y="45" width="1510" height="1010" rx="8" fill="none" stroke="${colors[1]}" stroke-width="5"/><circle cx="800" cy="205" r="60" fill="${colors[1]}"/><text x="800" y="220" text-anchor="middle" font-size="45" font-family="Georgia" fill="${colors[0]}">✓</text><text x="800" y="380" text-anchor="middle" font-size="32" letter-spacing="9" font-family="Arial" fill="${colors[1]}">CERTIFICATE OF ACHIEVEMENT</text><text x="800" y="540" text-anchor="middle" font-size="78" font-family="Georgia" fill="${textColor}">${escapeXml(certificate.name)}</text><text x="800" y="850" text-anchor="middle" font-size="24" font-family="Arial" fill="${textColor}">Issued ${escapeXml(certificate.date)}  •  ID ${certificate.id}</text><image href="${qrDataUrl}" x="1350" y="840" width="150" height="150"/><text x="800" y="955" text-anchor="middle" font-size="18" font-family="Arial" fill="${textColor}" opacity=".7">Scan QR to verify this certificate</text>`;
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1100" viewBox="0 0 1600 1100">${background}${customContent}</svg>`;
-    const blob = new Blob([svg], { type: "image/svg+xml" });
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Could not render certificate"));
+      image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    });
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600 * scale;
+    canvas.height = 1100 * scale;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) return;
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${certificate.name.replace(/\s+/g, "-").toLowerCase()}-certificate.svg`;
+    link.download = `${certificate.name.replace(/\s+/g, "-").toLowerCase()}-certificate.png`;
     link.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleTemplateUpload = (event: ChangeEvent<HTMLInputElement>) => {
@@ -243,21 +268,46 @@ export default function Home() {
         setNotice("CSV needs a header row and at least one data row.");
         return;
       }
-      const created = await Promise.all(rows.map(async (row) => {
-        const recipient = row.name || row["recipient name"] || row.recipient || "Unnamed recipient";
-        const achievement = "";
+      const created: Certificate[] = [];
+      const failed: string[] = [];
+      for (const row of rows) {
+        const recipient = (row.name || row["recipient name"] || row.recipient || "").trim();
+        if (!recipient) continue;
         const issued = row.date || row["issue date"] || date;
-        const id = (await createHash(`${recipient}|${issued}|${currentTemplate.name}|${crypto.randomUUID()}`)).slice(0, 20).toUpperCase();
-        return { id, name: recipient, course: achievement, date: issued, template: currentTemplate.name, createdAt: new Date().toISOString() };
-      }));
+        const certificate: Certificate = { id: await newCertificateId(recipient, issued, currentTemplate.name), name: recipient, course: "", date: issued, template: currentTemplate.name, createdAt: new Date().toISOString() };
+        const error = await saveRecord(certificate);
+        if (error) failed.push(`${recipient} (${error})`);
+        else created.push(certificate);
+      }
       saveCertificates([...created, ...certificates]);
-      created.forEach((certificate) => void downloadCertificate(certificate));
-      setNotice(`${created.length} certificates generated from CSV.`);
+      setNotice(`${created.length} certificate${created.length === 1 ? "" : "s"} generated from CSV.${failed.length ? ` Failed: ${failed.join("; ")}. Dates must be YYYY-MM-DD.` : ""}`);
+      for (const certificate of created) {
+        await downloadCertificate(certificate);
+        await wait(400);
+      }
     };
+    event.target.value = "";
     reader.readAsText(file);
   };
 
-  const verify = () => setVerifyResult(certificates.find((certificate) => certificate.id === verifyInput.trim().toUpperCase()) ?? "not-found");
+  const verify = async () => {
+    const lookup = verifyInput.trim().toUpperCase();
+    if (!lookup) return;
+    if (supabase) {
+      const { data, error } = await supabase.rpc("verify_certificate", { lookup_id: lookup });
+      const item = error ? null : data?.[0];
+      setVerifyResult(item ? { id: item.certificate_id, name: item.recipient_name, course: "", date: item.issue_date, template: "", createdAt: item.created_at } : "not-found");
+      return;
+    }
+    setVerifyResult(certificates.find((certificate) => certificate.id === lookup) ?? "not-found");
+  };
+
+  const signOut = async () => {
+    await supabase?.auth.signOut();
+    setUserId(null);
+    setCertificates([]);
+    setNotice("");
+  };
 
   const signIn = async () => {
     if (!supabase) {
@@ -283,7 +333,7 @@ export default function Home() {
 
   return (
     <main>
-      <header className="topbar"><a className="brand" href="#"><span className="brand-mark">✦</span> certify</a><nav><button className={activeTab === "create" ? "nav-active" : ""} onClick={() => setActiveTab("create")}>Create</button><button className={activeTab === "verify" ? "nav-active" : ""} onClick={() => setActiveTab("verify")}>Verify a certificate</button></nav><span className="free-pill">Free forever</span></header>
+      <header className="topbar"><a className="brand" href="#"><span className="brand-mark">✦</span> certify</a><nav><button className={activeTab === "create" ? "nav-active" : ""} onClick={() => setActiveTab("create")}>Create</button><button className={activeTab === "verify" ? "nav-active" : ""} onClick={() => setActiveTab("verify")}>Verify a certificate</button></nav><span className="free-pill">Free forever</span><button className="sign-out" onClick={signOut}>Sign out</button></header>
       {activeTab === "create" ? <section className="workspace">
         <div className="intro"><p className="eyebrow">CERTIFICATE STUDIO</p><h1>Make recognition<br /><em>unforgettable.</em></h1><p className="subhead">Design once, generate at scale, and give every certificate a tamper-evident identity.</p></div>
         <div className="steps"><span className="step-active">01 <b>Design</b></span><span>02 <b>Personalize</b></span><span>03 <b>Generate</b></span></div>

@@ -19,6 +19,7 @@ create table if not exists public.certificates (
   achievement text not null default '',
   issue_date date not null,
   verification_hash text not null,
+  template_name text,
   status text not null default 'valid' check (status in ('valid', 'revoked')),
   created_at timestamptz not null default now()
 );
