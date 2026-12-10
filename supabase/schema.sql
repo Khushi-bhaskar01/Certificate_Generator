@@ -16,7 +16,7 @@ create table if not exists public.certificates (
   template_id uuid references public.templates(id) on delete set null,
   certificate_id text not null unique,
   recipient_name text not null,
-  achievement text not null,
+  achievement text not null default '',
   issue_date date not null,
   verification_hash text not null,
   status text not null default 'valid' check (status in ('valid', 'revoked')),
@@ -25,6 +25,10 @@ create table if not exists public.certificates (
 
 create index if not exists certificates_owner_id_idx on public.certificates(owner_id);
 create index if not exists certificates_certificate_id_idx on public.certificates(certificate_id);
+
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.templates to authenticated;
+grant select, insert, update, delete on public.certificates to authenticated;
 
 alter table public.templates enable row level security;
 alter table public.certificates enable row level security;
